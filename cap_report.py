@@ -1682,7 +1682,11 @@ def ap_display(base, labels):
     return f"{base} ({name}{suffix})" if name else base
 
 
-DATE_VIEW_JS = r"""(() => {
+def report_json(value):
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
+
+
+REPORT_JS = r"""(() => {
     const data = JSON.parse(document.getElementById("daily-data").textContent);
     const crossDate = new Set(data.crossDate);
     const picker = document.getElementById("client-date");
@@ -1762,16 +1766,98 @@ DATE_VIEW_JS = r"""(() => {
     cross.addEventListener("change", apply);
     previous.addEventListener("click", () => { if (!previous.disabled) { page -= 1; render(); } });
     next.addEventListener("click", () => { if (!next.disabled) { page += 1; render(); } });
-    for (const link of document.querySelectorAll("[data-history-mac]")) {
-        link.addEventListener("click", () => {
-            picker.value = "";
-            ap.value = "";
-            cross.checked = false;
-            client.value = link.dataset.historyMac;
-            apply();
-        });
-    }
+    document.addEventListener("click", event => {
+        const link = event.target.closest("[data-history-mac]");
+        if (!link) return;
+        picker.value = "";
+        ap.value = "";
+        cross.checked = false;
+        client.value = link.dataset.historyMac;
+        apply();
+    });
     apply();
+
+    function matchingCell(value, term) {
+        if (value.toLowerCase().includes(term.text)) return true;
+        if (!term.mac) return false;
+        const addresses = value.match(/(?:[0-9a-f]{2}:){5}[0-9a-f]{2}/gi) || [];
+        return addresses.some(address => normalizeMac(address) === term.mac);
+    }
+
+    for (const section of document.querySelectorAll("[data-report-table]")) {
+        const filename = section.dataset.reportTable;
+        const rows = JSON.parse(section.querySelector("script[type='application/json']").textContent);
+        const columns = Array.from(section.querySelectorAll("th"), cell => cell.textContent);
+        const search = section.querySelector("input[type='search']");
+        const select = section.querySelector("select");
+        const scroll = section.querySelector(".scroll");
+        const tbody = section.querySelector("tbody");
+        const status = section.querySelector("[role='status']");
+        const prev = section.querySelector(".page-prev");
+        const nextPage = section.querySelector(".page-next");
+        let matches = rows;
+        let currentPage = 0;
+
+        function renderTable() {
+            const start = currentPage * pageSize;
+            const end = Math.min(start + pageSize, matches.length);
+            const fragment = document.createDocumentFragment();
+            for (const row of matches.slice(start, end)) {
+                const tr = document.createElement("tr");
+                if (filename === "locations.csv" && row[0] === "All") {
+                    tr.classList.add("total");
+                }
+                for (const [index, value] of row.entries()) {
+                    const td = tr.insertCell();
+                    const label = columns[index];
+                    const text = document.createElement("bdi");
+                    if (label === "Group" || label === "Status") {
+                        td.dataset.tone = ["Exact", "OK", "Advertised", "Two-way"].includes(value) ? "good" : "warn";
+                    }
+                    if (filename === "bssid_changes.csv" && label === "Client MAC") {
+                        const link = document.createElement("a");
+                        link.href = "#client-timeline";
+                        link.dataset.historyMac = value;
+                        link.textContent = value;
+                        text.append(link);
+                    } else {
+                        text.textContent = value;
+                    }
+                    td.append(text);
+                }
+                fragment.append(tr);
+            }
+            tbody.replaceChildren(fragment);
+            scroll.scrollTop = 0;
+            status.textContent = matches.length
+                ? "Rows " + (start + 1).toLocaleString() + " to " + end.toLocaleString()
+                    + " of " + matches.length.toLocaleString()
+                    + (matches.length < rows.length ? " (" + rows.length.toLocaleString() + " total)" : "")
+                : rows.length ? "No rows match the filter." : "No records in this table.";
+            prev.disabled = currentPage === 0;
+            nextPage.disabled = end >= matches.length;
+        }
+
+        function filterRows() {
+            const column = select.value === "" ? -1 : Number(select.value);
+            const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean).map(value => {
+                const address = normalizeMac(value);
+                return {text: value, mac: /^[0-9A-F]{12}$/.test(address) ? address : ""};
+            });
+            matches = terms.length ? rows.filter(row => terms.every(term => column < 0
+                ? row.some(value => matchingCell(value, term)) : matchingCell(row[column], term))) : rows;
+            currentPage = 0;
+            renderTable();
+        }
+
+        search.addEventListener("input", filterRows);
+        select.addEventListener("change", filterRows);
+        prev.addEventListener("click", () => { if (!prev.disabled) { currentPage -= 1; renderTable(); } });
+        nextPage.addEventListener("click", () => { if (!nextPage.disabled) { currentPage += 1; renderTable(); } });
+        section.querySelector(".date-tools").hidden = false;
+        section.querySelector(".date-nav").hidden = false;
+        filterRows();
+    }
 })();"""
 
 
@@ -1781,8 +1867,7 @@ def timeline_section(rows, cross_date, days, initial, utc):
         selected = ' selected' if value == initial else ''
         menu.append(f'<option value="{esc(value)}"{selected}>{esc(value)}</option>')
     time_label = "UTC" if utc else "the computer's local time zone"
-    payload = json.dumps({"rows": rows, "crossDate": sorted(cross_date)}, ensure_ascii=True,
-                         separators=(",", ":")).replace("<", "\\u003c")
+    payload = report_json({"rows": rows, "crossDate": sorted(cross_date)})
     return f"""
 <section id="client-timeline">
 <h2>Clients by date<a href="{DAILY_TABLE[0]}" download>CSV &darr;</a></h2>
@@ -1802,6 +1887,29 @@ def timeline_section(rows, cross_date, days, initial, utc):
 <div class="date-nav"><button type="button" id="date-prev">Previous page</button>
 <button type="button" id="date-next">Next page</button></div>
 <script id="daily-data" type="application/json">{payload}</script>
+</section>
+"""
+
+
+def table_section(filename, label, columns, rows, details):
+    heads = "".join(f"<th>{esc(column)}</th>" for column in columns)
+    options = "".join(f'<option value="{i}">{esc(column)}</option>' for i, column in enumerate(columns))
+    preview = "".join("<tr>" + "".join(f"<td><bdi>{esc(cell)}</bdi></td>" for cell in row) + "</tr>"
+                      for row in rows[:100])
+    return f"""
+<section data-report-table="{filename}">
+<h2>{label} <small>{len(rows):,}</small><a href="{filename}" download>CSV &darr;</a></h2>
+{details}
+<div class="date-tools" hidden>
+<label>Filter rows<input type="search" autocomplete="off"></label>
+<label>Column<select><option value="">All columns</option>{options}</select></label>
+</div>
+<p class="table-count" role="status"></p>
+<noscript><p>Download the CSV to review all rows.</p></noscript>
+<div class="scroll"><table dir="ltr"><thead><tr>{heads}</tr></thead><tbody>{preview}</tbody></table></div>
+<div class="date-nav" hidden><button type="button" class="page-prev">Previous page</button>
+<button type="button" class="page-next">Next page</button></div>
+<script type="application/json">{report_json(rows)}</script>
 </section>
 """
 
@@ -1856,33 +1964,21 @@ def report_html(title, ssids, tables, frames, notes, groups, minlen, labels, loc
         if filename == "clients.csv":
             leading = ["SSID", "BSSID", "Client MAC", "Group", "Reason", "Channel"]
             visible.sort(key=lambda i: leading.index(columns[i]) if columns[i] in leading else len(leading))
-        heads = "".join(f"<th>{esc(columns[i])}</th>" for i in visible)
-        lines = []
-        for row in data[:1000]:
-            marked = filename == "locations.csv" and row[0] == "All"
+        rows = []
+        for row in data:
             cells = []
             for i in visible:
                 v, col = row[i], columns[i]
                 if col in ("BSSID", "BSSID (AP name)") and filename in annotated_bssids:
                     v = ap_display(v, labels)
-                tone = ""
-                if col in ("Group", "Status"):
-                    tone = ' data-tone="good"' if v in ("Exact", "OK", "Advertised", TWOWAY) else ' data-tone="warn"'
-                cell = esc(v)
-                if filename == CHANGES_TABLE[0] and col == "Client MAC":
-                    cell = f'<a href="#client-timeline" data-history-mac="{esc(v)}">{cell}</a>'
-                cells.append(f"<td{tone}><bdi>{cell}</bdi></td>")
-            lines.append(('<tr class="total">' if marked else "<tr>") + "".join(cells) + "</tr>")
-        view = (f'<div class="scroll"><table dir="ltr"><thead><tr>{heads}</tr></thead>'
-                f'<tbody>{"".join(lines)}</tbody></table></div>') if data else "<p>No matching records.</p>"
-        more = "<p>Showing the first 1,000 rows. Download the CSV for all rows.</p>" if len(data) > 1000 else ""
+                cells.append(str(v))
+            rows.append(cells)
         details = f'<p class="guide">{guides[filename]}</p>' if filename in guides else ""
         if filename == "clients.csv":
             details += '<div class="downloads">' + "".join(
                 f'<a href="{file}" download>{group} CSV</a>' for file, group in GROUP_CSV.items()) + "</div>"
-        sections.append(f'<section><h2>{label} <small>{len(data):,}</small>'
-                        f'<a href="{filename}" download>CSV &darr;</a></h2>{details}{view}{more}</section>')
-    script_hash = base64.b64encode(hashlib.sha256(DATE_VIEW_JS.encode("utf-8")).digest()).decode("ascii")
+        sections.append(table_section(filename, label, [columns[i] for i in visible], rows, details))
+    script_hash = base64.b64encode(hashlib.sha256(REPORT_JS.encode("utf-8")).digest()).decode("ascii")
     return """<!doctype html>
 <html lang="en" dir="ltr"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1919,7 +2015,8 @@ section p{padding:0 18px 14px}footer{margin-top:16px;color:#435c69;font-size:14p
 border:1px solid #8198a5;border-radius:6px;color:#142d40;background:white}
 .date-tools label.date-check{display:flex;align-items:center;padding:7px 0}
 .date-nav{display:flex;gap:8px;padding:12px 18px}.date-nav button:disabled{opacity:.5}
-#date-count{color:#435c69;font-variant-numeric:tabular-nums}
+.date-tools[hidden],.date-nav[hidden]{display:none}
+#date-count,.table-count{color:#435c69;font-variant-numeric:tabular-nums}
 @media(max-width:700px){body{padding:12px}.stats{grid-template-columns:1fr 1fr}.stats div{font-size:13px}}
 </style>""" + f"""
 <header><h1>Network capture report</h1><p><bdi>{esc(title)}</bdi> &nbsp;&middot;&nbsp; <bdi>{scope}</bdi></p></header>
@@ -1950,7 +2047,7 @@ SSID field. A name appears only if it was present in the same capture. Entries m
 <p>First seen and Last seen are the earliest and latest timed observations per client, BSSID and file.
 Each time includes its UTC offset. Untimed observations appear as Undated. Times are recorded observations of the exact MAC address.</p>
 <p>NetBIOS names include a hexadecimal suffix. Encrypted or fragmented requests may be missing.</p>
-</footer><script id="date-interaction">{DATE_VIEW_JS}</script></html>"""
+</footer><script id="report-interaction">{REPORT_JS}</script></html>"""
 
 
 def fresh_folder(base):

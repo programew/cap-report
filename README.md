@@ -38,7 +38,7 @@ Run `python3 cap_report.py --help` for the full option list.
 
 | Output | What to look for |
 | --- | --- |
-| `report.html` | Browse the summary and filter the client timeline by date, client MAC, or AP. |
+| `report.html` | Filter the client timeline by date, client MAC, or AP. Each other table can search all its rows or a selected column, with pagination for the results. |
 | `access_points.csv`, `ap_totals.csv`, `clients.csv` | Inspect SSIDs, BSSIDs, channels, client evidence, observed counts, and observation times. |
 | `clients_by_date.csv`, `bssid_changes.csv` | Follow the same client MAC across recorded dates. Changes show observed differences in BSSID sets between dates. |
 | `bss_load.csv` | Compare the latest, minimum, and maximum station counts the AP advertised for each BSSID and date when a BSS Load element was captured. |
@@ -53,7 +53,7 @@ Use **Observed** for distinct client MAC addresses the capture recorded and **BS
 
 The script uses LLDP and SSDP/UPnP information when the capture supports linking a name to an AP. A complete Wi-Fi Multiple BSSID profile can link a virtual BSSID to the transmitting BSSID across vendors. For `UAP-nanoHD`, `UAP-IW-HD`, `UAP-FlexHD`, `UAP-BeaconHD`, and `UDM`, model-specific inference also uses a matching address layout and repeated radio timing on the captured channel. Check **Name source** for the evidence behind a label.
 
-For known AP names, rooms, or floors, add an optional `ap_inventory.csv` beside the captures. Use one row per BSSID. Only `BSSID` is required. `Management MAC` can link a known management interface to the wireless BSSID.
+For known AP names, rooms, or floors, add an optional `ap_inventory.csv` beside the captures. Use one row per BSSID. Only `BSSID` is required. `Management MAC` can link a known management interface to the wireless BSSID. The sample address below is fictional.
 
 ```csv
 BSSID,Name,Floor,Room,Management MAC
